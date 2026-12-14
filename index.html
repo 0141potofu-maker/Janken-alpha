@@ -242,8 +242,7 @@ const begin = mode => {
 $('go').onclick = () => begin(false);
 $('gocpu').onclick = () => { room = ''; cpu = true; begin(false); };
 $('gobr').onclick = () => begin(true);
-if (url.searchParams.get('mode') === 'br') $('go').style.display = 'none';
-else if (room) $('gobr').style.display = 'none';
+if (room) $('msg').textContent = url.searchParams.get('mode') === 'br' ? '招待された人は「バトロワ」を押してね' : '招待された人は「タイマン」を押してね';
 $('invite').onclick = async () => {
   try { await navigator.clipboard.writeText(location.href); $('invite').textContent = 'コピーしたよ!'; }
   catch { $('invite').textContent = '部屋コード: ' + room; }
