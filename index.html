@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>ジャンケンα</title>
+<style>
+  html, body { margin:0; height:100%; overflow:hidden; position:fixed; width:100%; background:#173a5e; }
+  * { touch-action:none; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; -webkit-tap-highlight-color:transparent; font-family:"Hiragino Maru Gothic ProN", sans-serif; }
+  canvas { display:block; }
+  button { border:3px solid #173a5e; border-radius:999px; background:#ffd23f; color:#173a5e; font-weight:bold; font-size:16px; padding:8px 18px; }
+  #start { position:fixed; inset:0; display:flex; flex-direction:column; gap:16px; align-items:center; justify-content:center; color:#fff; background:#173a5e; }
+  #start h1 { font-size:48px; margin:0; }
+  #start button { font-size:22px; padding:12px 40px; }
+  #invite { position:fixed; top:calc(8px + env(safe-area-inset-top)); right:calc(8px + env(safe-area-inset-right)); display:none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<button id="invite">招待リンクをコピー</button>
+<div id="start">
+  <h1>ジャンケンα</h1>
+  <div id="msg">スマホを横向きにして遊んでね</div>
+  <button id="go">はじめる</button>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const cv = $('c'), g = cv.getContext('2d');
+const W = 960, H = 540, R = 24;
+const COLORS = ['#ff5a5f', '#3a86ff', '#ffbe0b', '#2ec4b6', '#9b5de5', '#ff8fab'];
+const PLATS = [ {x:40, y:440, w:880, solid:true}, {x:180, y:320, w:150}, {x:630, y:320, w:150} ];
+
+// ---- 拡大・スクロール・長押しメニューの防止 ----
+['touchstart', 'touchmove', 'touchend'].forEach(n => cv.addEventListener(n, e => e.preventDefault(), {passive:false}));
+['gesturestart', 'gesturechange', 'dblclick', 'contextmenu'].forEach(n => document.addEventListener(n, e => e.preventDefault(), {passive:false}));
+document.addEventListener('touchmove', e => e.preventDefault(), {passive:false});
+
+let scale = 1, ox = 0, oy = 0, vw = 0, vh = 0;
+function resize() {
+  const d = devicePixelRatio || 1;
+  vw = innerWidth; vh = innerHeight;
+  cv.width = vw * d; cv.height = vh * d;
+  cv.style.width = vw + 'px'; cv.style.height = vh + 'px';
+  g.setTransform(d, 0, 0, d, 0, 0);
+  scale = Math.min(vw / W, vh / H);
+  ox = (vw - W * scale) / 2; oy = (vh - H * scale) / 2;
+}
+addEventListener('resize', resize); resize();
+
+// ---- 操作 ----
+const stick = {id:null, bx:0, by:0, x:0, y:0};
+let jumpId = null, jumpQueued = false;
+const jumpBtn = () => ({x: vw - 80, y: vh - 70, r: 46});
+
+cv.addEventListener('pointerdown', e => {
+  const b = jumpBtn();
+  if (Math.hypot(e.clientX - b.x, e.clientY - b.y) < b.r + 16) { jumpId = e.pointerId; jumpQueued = true; }
+  else if (e.clientX < vw / 2 && stick.id === null) Object.assign(stick, {id:e.pointerId, bx:e.clientX, by:e.clientY, x:0, y:0});
+});
+cv.addEventListener('pointermove', e => {
+  if (e.pointerId !== stick.id) return;
+  let dx = (e.clientX - stick.bx) / 50, dy = (e.clientY - stick.by) / 50;
+  const len = Math.hypot(dx, dy);
+  if (len > 1) { dx /= len; dy /= len; }
+  stick.x = dx; stick.y = dy;
+});
+const release = e => {
+  if (e.pointerId === stick.id) Object.assign(stick, {id:null, x:0, y:0});
+  if (e.pointerId === jumpId) jumpId = null;
+};
+addEventListener('pointerup', release);
+addEventListener('pointercancel', release);
+
+// ---- 通信 ----
+let ws = null, myId = 0;
+const players = new Map(); // 他のプレイヤー
+const me = {x:480, y:300, vy:0, a:0, ground:false};
+const url = new URL(location.href);
+let room = (url.searchParams.get('room') || '').toUpperCase();
+
+function connect() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/?room=' + room);
+  let full = false;
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.t === 'welcome') { myId = m.id; me.x = 150 + myId * 130; me.y = 200; me.vy = 0; }
+    if (m.t === 'full') { full = true; $('start').style.display = 'flex'; $('msg').textContent = 'この部屋は満員(6人)だよ'; $('go').style.display = 'none'; }
+    if (m.t === 'leave') players.delete(m.id);
+    if (m.t === 's') {
+      const p = players.get(m.id) || {x:m.x, y:m.y};
+      Object.assign(p, {tx:m.x, ty:m.y, a:m.a});
+      players.set(m.id, p);
+    }
+  };
+  ws.onclose = () => { players.clear(); if (!full) setTimeout(connect, 1500); };
+}
+
+$('go').onclick = () => {
+  if (!/^[A-Z0-9]{4}$/.test(room)) {
+    room = Array.from({length:4}, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.random() * 32 | 0]).join('');
+    url.searchParams.set('room', room);
+    history.replaceState(null, '', url);
+  }
+  $('start').style.display = 'none';
+  $('invite').style.display = 'block';
+  connect();
+};
+$('invite').onclick = async () => {
+  try { await navigator.clipboard.writeText(location.href); $('invite').textContent = 'コピーしたよ!'; }
+  catch { $('invite').textContent = '部屋コード: ' + room; }
+  setTimeout(() => $('invite').textContent = '招待リンクをコピー', 2000);
+};
+setInterval(() => {
+  if (ws?.readyState === 1) ws.send(JSON.stringify({t:'s', x:Math.round(me.x), y:Math.round(me.y), a:+me.a.toFixed(2)}));
+}, 33);
+
+// ---- 移動 ----
+function update(dt) {
+  if (Math.hypot(stick.x, stick.y) > 0.25) me.a = Math.atan2(stick.y, stick.x); // 最後の向きを覚える
+  if (Math.abs(stick.x) > 0.2) me.x = Math.max(R, Math.min(W - R, me.x + stick.x * 320 * dt));
+  if (jumpQueued && me.ground) me.vy = -700;
+  jumpQueued = false;
+  const before = me.y + R;
+  me.vy = Math.min(me.vy + 1800 * dt, 900);
+  me.y += me.vy * dt;
+  me.ground = false;
+  for (const p of PLATS) {
+    const drop = !p.solid && stick.y > 0.8; // 下に倒すとすり抜け
+    if (!drop && me.vy >= 0 && before <= p.y + 1 && me.y + R >= p.y && me.x > p.x - 10 && me.x < p.x + p.w + 10) {
+      me.y = p.y - R; me.vy = 0; me.ground = true;
+    }
+  }
+  if (me.y > H + 100) { me.y = 100; me.x = W / 2; me.vy = 0; }
+}
+
+// ---- 描画 ----
+function circle(x, y, r, fill, line = 3) {
+  g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2);
+  g.fillStyle = fill; g.fill();
+  if (line) { g.lineWidth = line; g.strokeStyle = '#173a5e'; g.stroke(); }
+}
+function fighter(p, id, mine) {
+  const a = p.a || 0, cx = Math.cos(a), cy = Math.sin(a);
+  circle(p.x - cy * 14 - cx * 14, p.y + cx * 14 - cy * 14, 15, '#ffe0bd'); // 奥の手
+  circle(p.x, p.y, R, COLORS[id]);
+  circle(p.x + cx * 9 - 7, p.y - 5, 4, '#173a5e', 0);
+  circle(p.x + cx * 9 + 7, p.y - 5, 4, '#173a5e', 0);
+  circle(p.x + cx * 36, p.y + cy * 36, 19, '#ffe0bd'); // 向いている側の手
+  if (mine) {
+    g.fillStyle = '#fff'; g.font = 'bold 16px sans-serif'; g.textAlign = 'center';
+    g.fillText('▼', p.x, p.y - R - 16);
+  }
+}
+function draw() {
+  g.fillStyle = '#173a5e'; g.fillRect(0, 0, vw, vh);
+  g.save(); g.translate(ox, oy); g.scale(scale, scale);
+  g.fillStyle = '#8ed1fc'; g.fillRect(0, 0, W, H);
+  for (const p of PLATS) {
+    const h = p.solid ? H - p.y : 16;
+    g.fillStyle = '#8a5a3b'; g.fillRect(p.x, p.y, p.w, h);
+    g.fillStyle = '#5cbf4a'; g.fillRect(p.x, p.y, p.w, 10);
+  }
+  players.forEach((p, id) => fighter(p, id));
+  fighter(me, myId, true);
+  g.restore();
+
+  // スティックとジャンプボタン(画面基準)
+  const sx = stick.id === null ? 100 : stick.bx, sy = stick.id === null ? vh - 90 : stick.by;
+  g.globalAlpha = 0.6;
+  circle(sx, sy, 55, '#fff');
+  circle(sx + stick.x * 45, sy + stick.y * 45, 26, '#ffd23f');
+  const b = jumpBtn();
+  circle(b.x, b.y, b.r, jumpId === null ? '#fff' : '#ffd23f');
+  g.globalAlpha = 1;
+  g.fillStyle = '#173a5e'; g.textAlign = 'center'; g.font = 'bold 15px sans-serif';
+  g.fillText('ジャンプ', b.x, b.y + 5);
+  if (room && ws) {
+    g.fillStyle = '#fff'; g.textAlign = 'left';
+    g.fillText(`部屋 ${room}  ${players.size + 1}/6人`, 12, 22);
+  }
+  if (vh > vw) {
+    g.fillStyle = '#fff'; g.textAlign = 'center';
+    g.fillText('横向きにしてね', vw / 2, 60);
+  }
+}
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.033); last = now;
+  if (ws) update(dt);
+  const k = Math.min(1, dt * 20);
+  players.forEach(p => { p.x += (p.tx - p.x) * k; p.y += (p.ty - p.y) * k; });
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
