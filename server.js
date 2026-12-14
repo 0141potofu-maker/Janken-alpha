@@ -10,7 +10,13 @@ const ATK = [
   { dmg: 8,  wind: 0.25, act: 0.15, rec: 0.15, cd: 1.2, kb: 220, off: 55, r: 55 },
 ];
 const JUST = 0.2; // ジャスト受付(秒)
-const MAX = 2, rooms = new Map();
+const rooms = new Map();
+const BRW = 4200; // バトロワの横幅
+const SPOTS = [[200,416],[600,416],[900,296],[1150,176],[1500,416],[1800,296],[2100,56],[2100,296],[2400,296],[2700,416],[3050,176],[3300,296],[3600,416],[4000,416]];
+const rnd = a => a[Math.random() * a.length | 0];
+const drop = (G, r, x, y) => G.items.push({ id: ++G.seq, r, x: Math.max(30, Math.min(G.W - 30, x)), y });
+const spawn = G => { const [x, y] = rnd(SPOTS.filter(([x]) => x > G.L && x < G.R).concat([[G.W / 2, 416]])); drop(G, Math.random() < 0.12 ? -1 : Math.random() * 10 | 0, x + Math.random() * 120 - 60, y); };
+const mine = ws => send(ws, { t: 'own', r: ws.p.rings });
 const now = () => performance.now() / 1000;
 
 const server = http.createServer((req, res) => {
@@ -21,18 +27,67 @@ const server = http.createServer((req, res) => {
   });
 });
 const wss = new WebSocketServer({ server, maxPayload: 1024 });
-const send = (ws, m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
+const send = (ws, m) => ws.bot ? ws.bot(m) : ws.readyState === 1 && ws.send(JSON.stringify(m));
 const all = (room, m) => room.forEach(ws => send(ws, m));
-const fresh = () => ({ hp: 100, gg: 100, atk: null, guard: false, gStart: 0, dStart: -9, stun: 0, dead: false, slow: 0, pois: 0, poisD: 0, boltAt: 0 });
+const fresh = () => ({ hp: 100, gg: 100, atk: null, guard: false, gStart: 0, dStart: -9, stun: 0, dead: false, slow: 0, pois: 0, poisD: 0, boltAt: 0, pa: 0, paEnd: 0 });
 // 指輪: 0疾風 1爆発 2落雷 3氷 4毒 5吸収 6突風 7巨大化 8ブレイカー 9飛燕
-const count = (p, k) => { const n = Array(10).fill(0); p.rings[k].forEach(r => n[r]++); return n; };
+const count = (p, k) => { const n = Array(10).fill(0); p.rings[k].forEach(r => n[r]++); return p.paEnd > now() ? n.map(v => v && 3) : n; };
+function startAtk(p, k, a, t) {
+  if (p.atk || p.cd[k] > t + 0.1) return;
+  const n = count(p, k), s = ATK[k];
+  p.atk = { k, a, start: t, hit: new Set(), n, off: s.off * (1 + 0.2 * n[0]), r: s.r * (n[7] === 3 ? 2.5 : 1 + 0.25 * n[7]), fired: false };
+  p.cd[k] = t + (p.paEnd > t ? s.cd / 2 : s.cd); p.guard = false;
+}
+// ===== コンピューター =====
+const LEDGES = [[180,320,150],[630,320,150],[820,320,220],[1060,200,180],[1420,320,160],[1720,320,180],[1950,200,300],[2040,80,120],[2320,320,180],[2620,320,160],[2960,200,180],[3200,320,220],[3750,320,200]];
+function addBot(G, id) {
+  const w = { id, alive: true, p: { x: 200 + id * 760, y: 416, a: 0, cd: [0, 0, 0], rings: [[], [], []], ...fresh() }, vy: 0, kx: 0, wait: 0 };
+  w.bot = m => {
+    if (m.t === 'hit') { w.kx = m.vx; w.vy = m.vy; }
+    if (m.t === 'round' && !G.br) { w.p.rings = [0, 1, 2].map(() => [Math.random() * 10 | 0, Math.random() * 10 | 0]); w.p.ready = true; }
+  };
+  G.set.add(w);
+}
+function think(G, w, t, dt) {
+  const p = w.p;
+  if (p.dead) return;
+  const foe = [...G.set].filter(o => o !== w && !o.p.dead).map(o => o.p).sort((a, b) => Math.abs(a.x - p.x) - Math.abs(b.x - p.x))[0];
+  const item = G.items.find(it => Math.abs(it.x - p.x) < 250 && Math.abs(it.y - p.y) < 60);
+  const goal = item && (!foe || Math.abs(foe.x - p.x) > 200) ? item : foe;
+  const floor = p.y >= 415 || w.vy === 0;
+  let vx = 0;
+  if (goal && p.stun <= t) {
+    const dx = goal.x - p.x, dy = goal.y - p.y, dist = Math.hypot(dx, dy);
+    p.a = Math.atan2(dy, dx);
+    if (Math.abs(dx) > 55) vx = Math.sign(dx) * 200;
+    if (p.x < G.L + 80) vx = 220; if (p.x > G.R - 80) vx = -220;
+    if (floor && dy < -70 && Math.random() < 0.05) w.vy = -700;
+    if (dist < 110 && t > w.wait && !p.guard) {
+      w.wait = t + 0.5 + Math.random() * 0.6;
+      if (goal === foe && foe.atk && Math.random() < 0.3) { p.guard = true; p.gStart = t; w.wait = t + 0.5; }
+      else startAtk(p, Math.random() * 3 | 0, p.a, t);
+    }
+    if (t > w.wait) p.guard = false;
+    if (t >= p.pa && G.phase === 'fight') { p.paEnd = t + 10; p.pa = t + 55; fx(G, p.x, p.y - 60, 'プラスアルファ!'); }
+  }
+  if (p.atk?.k === 1 && phaseOf(p, t)) vx = Math.cos(p.atk.a) * 700;
+  if (p.guard) vx = 0;
+  const before = p.y + 24;
+  w.vy = Math.min(w.vy + 1800 * dt, 900);
+  p.x = Math.max(24, Math.min(G.W - 24, p.x + (vx * (p.slow > t ? 0.6 : 1) + w.kx) * dt));
+  w.kx *= Math.pow(0.02, dt);
+  p.y += w.vy * dt;
+  for (const [x, y, width] of [[0, 440, G.W], ...(G.br ? LEDGES : LEDGES.slice(0, 2))])
+    if (w.vy >= 0 && before <= y + 1 && p.y + 24 >= y && p.x > x - 10 && p.x < x + width + 10) { p.y = y - 24; w.vy = 0; }
+}
 const clean = v => [0, 1, 2].map(k => (Array.isArray(v?.[k]) ? v[k] : []).filter(r => Number.isInteger(r) && r >= 0 && r < 10).slice(0, 3));
 const START = [[250, 416], [710, 416]];
 
 function setPhase(G, phase, sec = 0) {
-  G.phase = phase; G.end = now() + sec; G.shots = []; G.bolts = []; G.L = 0; G.R = 960;
+  G.phase = phase; G.end = now() + sec; G.shots = []; G.bolts = []; G.L = 0; G.R = G.W; G.items = [];
   G.set.forEach(ws => {
-    Object.assign(ws.p, fresh(), { cd: [0, 0, 0], ready: false, x: START[ws.id][0], y: START[ws.id][1] });
+    Object.assign(ws.p, fresh(), { cd: [0, 0, 0], ready: false, x: G.br ? 200 + ws.id * 760 : START[ws.id][0], y: 416, pend: null });
+    if (G.br) { ws.p.rings = [[], [], []]; mine(ws); }
     if (phase !== 'result') send(ws, { t: 'round', x: ws.p.x, y: ws.p.y });
   });
 }
@@ -41,14 +96,17 @@ const fx = (G, x, y, s) => all(G.set, { t: 'fx', x, y, s });
 wss.on('connection', (ws, req) => {
   const code = (new URL(req.url, 'http://x').searchParams.get('room') || '').toUpperCase();
   if (!/^[A-Z0-9]{4}$/.test(code)) return ws.close();
-  const G = rooms.get(code) || { set: new Set(), phase: 'wait', score: [0, 0], shots: [], bolts: [], L: 0, R: 960, msg: '' };
+  const br = req.url.includes('mode=br'), key = code + br, MAX = br ? 6 : 2;
+  const G = rooms.get(key) || { br, W: br ? BRW : 960, items: [], seq: 0, set: new Set(), phase: br ? 'lobby' : 'wait', score: [0, 0], shots: [], bolts: [], L: 0, R: 960, msg: '' };
   if (G.set.size >= MAX) { send(ws, { t: 'full' }); return ws.close(); }
-  ws.id = [...G.set].some(o => o.id === 0) ? 1 : 0;
-  const p = (ws.p = { x: START[ws.id][0], y: 200, a: 0, cd: [0, 0, 0], rings: [[], [], []], ...fresh() });
+  ws.id = [0, 1, 2, 3, 4, 5].find(i => ![...G.set].some(o => o.id === i));
+  const p = (ws.p = { x: 200 + ws.id * 100, y: 200, a: 0, cd: [0, 0, 0], rings: [[], [], []], ...fresh() });
   ws.alive = true;
-  G.set.add(ws); rooms.set(code, G);
+  G.set.add(ws); rooms.set(key, G);
+  if (br && G.phase !== 'lobby') p.dead = true; // 途中参加は観戦
   send(ws, { t: 'welcome', id: ws.id });
-  if (G.set.size === 2) { G.score = [0, 0]; G.msg = ''; setPhase(G, 'pick', 60); }
+  if (!br && req.url.includes('cpu=1') && G.set.size === 1) addBot(G, 1);
+  if (!br && G.set.size === 2) { G.score = [0, 0]; G.msg = ''; setPhase(G, 'pick', 60); }
 
   ws.on('message', raw => {
     let m;
@@ -56,13 +114,19 @@ wss.on('connection', (ws, req) => {
     if (!m) return;
     const t = now(), busy = p.dead || p.stun > t || G.phase === 'pick' || G.phase === 'result';
     if (m.t === 's' && [m.x, m.y, m.a].every(Number.isFinite)) Object.assign(p, { x: m.x, y: m.y, a: m.a });
-    if (m.t === 'rings') { p.rings = clean(m.r); p.ready = !!m.ready; }
-    if (m.t === 'atk' && ATK[m.k] && Number.isFinite(m.a) && !busy && !p.atk && p.cd[m.k] <= t + 0.1) {
-      const n = count(p, m.k), s = ATK[m.k];
-      const big = n[7] === 3 ? 2.5 : 1 + 0.25 * n[7];
-      p.atk = { k: m.k, a: m.a, start: t, hit: new Set(), n, off: s.off * (1 + 0.2 * n[0]), r: s.r * big, fired: false };
-      p.cd[m.k] = t + s.cd; p.guard = false;
+    if (m.t === 'start' && G.br && G.phase === 'lobby') {
+      for (let i = 0; i < 6; i++) if (![...G.set].some(o => o.id === i)) addBot(G, i);
+      setPhase(G, 'fight'); G.set.forEach(o => (o.p.pa = now() + 45)); G.began = G.spawned = now();
+      for (let i = 0; i < 30; i++) spawn(G);
     }
+    if (m.t === 'swap' && p.pend) {
+      const { k, r } = p.pend; p.pend = null;
+      if ([0, 1, 2].includes(m.i)) { drop(G, p.rings[k][m.i], p.x, p.y); p.rings[k][m.i] = r; mine(ws); }
+      else drop(G, r, p.x, p.y);
+    }
+    if (m.t === 'rings' && !G.br) { p.rings = clean(m.r); p.ready = !!m.ready; }
+    if (m.t === 'atk' && ATK[m.k] && Number.isFinite(m.a) && !busy) startAtk(p, m.k, m.a, t);
+    if (m.t === 'alpha' && !busy && G.phase === 'fight' && t >= p.pa) { p.paEnd = t + 10; p.pa = t + 55; fx(G, p.x, p.y - 60, 'プラスアルファ!'); }
     if (m.t === 'g') {
       if (m.on && !busy && !p.atk) { p.guard = true; p.gStart = t; } else p.guard = false;
     }
@@ -71,7 +135,8 @@ wss.on('connection', (ws, req) => {
   ws.on('pong', () => (ws.alive = true));
   ws.on('close', () => {
     G.set.delete(ws);
-    if (!G.set.size) return rooms.delete(code);
+    if (![...G.set].some(o => !o.bot)) return rooms.delete(key);
+    if (G.br) return;
     G.score = [0, 0]; G.msg = ''; setPhase(G, 'wait');
   });
 });
@@ -128,6 +193,19 @@ function step(G, t, dt) {
     if (n[6] === 3) shoot(G, A, k, a, 330, 34, 10, n);
     if (n[1] === 3) { const c = circleOf(p); G.bolts.push({ x: c.x, y: c.y, at: t, r: r + 45, dmg: 10, A }); fx(G, c.x, c.y, '💥'); }
   }
+  // 指輪を攻撃して装着
+  for (const ws of list) {
+    const p = ws.p;
+    if (!G.br || p.dead) continue;
+    G.items = G.items.filter(it => {
+      if (it.r < 0) { if (Math.hypot(it.x - p.x, it.y - p.y) > 40) return true; p.hp = Math.min(100, p.hp + 30); fx(G, it.x, it.y - 30, '+30'); return false; }
+      if (!phaseOf(p, t) || p.atk.took || p.pend || !touch(circleOf(p), it, 18)) return true;
+      const k = p.atk.k; p.atk.took = true;
+      if (p.rings[k].length < 3) { p.rings[k].push(it.r); mine(ws); }
+      else { p.pend = { k, r: it.r }; send(ws, { t: 'full3', k, r: it.r }); }
+      return false;
+    });
+  }
   // じゃんけん打ち消し
   const cancel = (X, say, c) => { X.p.atk = null; send(X, { t: 'cancel' }); if (say) fx(G, c.x, c.y, say); };
   for (const A of list) for (const B of list) {
@@ -181,11 +259,14 @@ function step(G, t, dt) {
     return false;
   });
   // 毒・ガード・エリア縮小
-  const over = G.phase === 'fight' && t - G.began > 50;
+  const over = G.phase === 'fight' && t - G.began > (G.br ? 30 : 50);
+  if (G.br && G.phase === 'fight' && t - G.spawned > 5) { G.spawned = t; if (G.items.length < 40) spawn(G); }
   const total = list.reduce((v, ws) => v + ws.p.hp, 0);
-  G.speed = over && G.R - G.L > 300 ? (total >= 150 ? 3 : total >= 80 ? 2 : 1) : 0;
-  G.L += [0, 4, 8, 14][G.speed] * dt; G.R -= [0, 4, 8, 14][G.speed] * dt;
+  G.speed = !G.br && over && G.R - G.L > 300 ? (total >= 150 ? 3 : total >= 80 ? 2 : 1) : 0;
+  const v = G.br ? (over && G.R - G.L > 600 ? 12 : 0) : [0, 4, 8, 14][G.speed];
+  G.L += v * dt; G.R -= v * dt;
   for (const { p } of list) {
+    const alive = !p.dead;
     if (p.atk && t - p.atk.start > ATK[p.atk.k].wind + ATK[p.atk.k].act + ATK[p.atk.k].rec) p.atk = null;
     p.gg = Math.max(0, Math.min(100, p.gg + (p.guard ? -15 : 25) * dt));
     if (p.guard && !p.gg) { p.guard = false; p.stun = t + 2; }
@@ -193,13 +274,21 @@ function step(G, t, dt) {
     if (p.x < G.L || p.x > G.R) p.hp -= 6 * dt;
     p.hp = Math.max(0, p.hp);
     if (G.phase === 'fight' && !p.hp) p.dead = true;
+    if (G.br && alive && p.dead) { p.rings.flat().forEach(r => drop(G, r, p.x + Math.random() * 160 - 80, p.y)); p.atk = null; }
+    if (G.phase === 'lobby') p.hp = 100;
     if (G.phase === 'wait') p.hp = 100;
   }
 }
 
 function flow(G, t) {
   const list = [...G.set];
-  if (G.phase === 'pick' && (t > G.end || list.every(ws => ws.p.ready))) { G.msg = ''; setPhase(G, 'fight'); G.began = now(); }
+  if (G.br) {
+    const live = list.filter(ws => !ws.p.dead);
+    if (G.phase === 'fight' && (live.length <= 1 || !live.some(o => !o.bot))) { G.winner = live[0]?.id ?? -1; setPhase(G, 'result', 5); }
+    else if (G.phase === 'result' && t > G.end) { list.forEach(o => o.bot && G.set.delete(o)); setPhase(G, 'lobby'); }
+    return;
+  }
+  if (G.phase === 'pick' && (t > G.end || list.every(ws => ws.p.ready))) { G.msg = ''; setPhase(G, 'fight'); G.began = now(); list.forEach(o => (o.p.pa = now() + 45)); }
   else if (G.phase === 'fight' && list.some(ws => ws.p.dead)) {
     const win = list.find(ws => !ws.p.dead);
     if (win) G.score[win.id]++;
@@ -215,15 +304,16 @@ let last = now();
 setInterval(() => {
   const t = now(), dt = t - last; last = t;
   rooms.forEach(G => {
-    if (G.phase === 'fight' || G.phase === 'wait') step(G, t, dt);
+    G.set.forEach(w => w.bot && ['fight', 'lobby'].includes(G.phase) && think(G, w, t, dt));
+    if (['fight', 'wait', 'lobby'].includes(G.phase)) step(G, t, dt);
     flow(G, t);
     all(G.set, {
-      t: 'w', phase: G.phase, left: Math.ceil(G.end - t), score: G.score, winner: G.winner, L: G.L, R: G.R, speed: G.speed || 0,
+      t: 'w', phase: G.phase, left: Math.ceil(G.end - t), score: G.score, winner: G.winner, L: G.L, R: G.R, speed: G.speed || 0, items: G.items,
       shots: G.shots.map(q => ({ x: q.x, y: q.y, k: q.k, r: q.r })),
       bolts: G.bolts.map(q => ({ x: q.x, y: q.y, r: q.r })),
       p: [...G.set].map(({ id, p }) => ({
         id, x: p.x, y: p.y, a: p.a, hp: p.hp, gg: p.gg, g: p.guard, inv: t - p.dStart < 0.3, ready: p.ready,
-        stun: p.stun > t, dead: p.dead, slow: p.slow > t, pois: p.pois > t,
+        stun: p.stun > t, dead: p.dead, pa: p.paEnd > t, paLeft: Math.max(0, Math.ceil(p.pa - t)), slow: p.slow > t, pois: p.pois > t,
         atk: p.atk && { k: p.atk.k, a: p.atk.a, e: t - p.atk.start, off: p.atk.off, r: p.atk.r },
       })),
     });
