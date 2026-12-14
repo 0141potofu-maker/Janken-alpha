@@ -154,7 +154,7 @@ $('ready').onclick = () => { ready = true; sendRings(); renderPick(); };
 // ---- 通信 ----
 let ws = null, myId = 0;
 const players = new Map(); // 他のプレイヤー
-const me = {x:480, y:300, vy:0, a:0, ground:false, hp:100, gg:100, cd:[0,0,0], atk:null, lag:0, dodge:0, dodgeCd:0, kx:0, ky:0};
+const me = {x:480, y:300, vy:0, a:0, ground:false, hp:130, gg:100, cd:[0,0,0], atk:null, lag:0, dodge:0, dodgeCd:0, kx:0, ky:0};
 let fx = [];
 const url = new URL(location.href);
 let room = (url.searchParams.get('room') || '').toUpperCase();
@@ -317,7 +317,7 @@ function fighter(p, id, mine) {
   g.globalAlpha = 1;
   if (p.guard) { g.globalAlpha = 0.45; circle(p.x, p.y, 20 + 24 * p.gg / 100, '#7fe7ff'); g.globalAlpha = 1; }
   g.fillStyle = '#173a5e'; g.fillRect(p.x - 27, p.y - R - 16, 54, 9);
-  g.fillStyle = '#6ee05a'; g.fillRect(p.x - 25, p.y - R - 14, p.hp / 2, 5);
+  g.fillStyle = '#6ee05a'; g.fillRect(p.x - 25, p.y - R - 14, p.hp * 50 / 130, 5);
   if (p.stun && !p.guard) text('💫', p.x, p.y - R - 30, 20);
   if (p.pois) text('☠️', p.x + 30, p.y - R - 12, 16);
   if (p.slow) text('❄️', p.x - 36, p.y - R - 12, 16);
