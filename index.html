@@ -13,10 +13,15 @@
   #start h1 { font-size:48px; margin:0; }
   #start button { font-size:22px; padding:12px 40px; }
   #invite { position:fixed; top:calc(8px + env(safe-area-inset-top)); right:calc(8px + env(safe-area-inset-right)); display:none; }
+  #pick { position:fixed; inset:0; display:none; flex-direction:column; justify-content:center; align-items:center; gap:6px; background:rgba(23,58,94,.95); color:#fff; font-size:14px; }
+  #pick button { font-size:14px; padding:6px 10px; min-width:64px; }
+  #pick .on { background:#fff; border-color:#ff5a5f; }
+  #pick div { display:flex; flex-wrap:wrap; gap:5px; align-items:center; justify-content:center; max-width:600px; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
+<div id="pick"><b id="ptitle"></b><div id="slots" style="flex-direction:column"></div><div id="list"></div><small id="desc">手を選んでから指輪をタップ(同じ指輪3個で覚醒)</small><button id="ready">準備OK</button></div>
 <button id="invite">招待リンクをコピー</button>
 <div id="start">
   <h1>ジャンケンα</h1>
@@ -64,14 +69,14 @@ const send = m => ws?.readyState === 1 && ws.send(JSON.stringify(m));
 const tilted = () => Math.hypot(stick.x, stick.y) > 0.35;
 
 function attack(k) {
-  if (me.dead || me.stun || me.atk || me.dodge > 0 || me.lag > 0 || me.cd[k] > 0) return;
+  if (phase === 'pick' || phase === 'result' || me.dead || me.stun || me.atk || me.dodge > 0 || me.lag > 0 || me.cd[k] > 0) return;
   if (guardId !== null) stopGuard();
   me.atk = {k, a:me.a, e:0};
   me.cd[k] = SPEC[k].cd;
   send({t:'atk', k, a:me.a});
 }
 function guardOrDodge(id) {
-  if (me.dead || me.stun || me.lag > 0 || me.dodge > 0) return;
+  if (phase === 'pick' || phase === 'result' || me.dead || me.stun || me.lag > 0 || me.dodge > 0) return;
   if (me.ground && !tilted()) { if (me.atk) return; guardId = id; me.guard = true; send({t:'g', on:true}); return; }
   if (me.dodgeCd > 0 || (!me.ground && me.airDodged)) return;
   if (!me.ground) me.airDodged = true;
@@ -110,6 +115,35 @@ const release = e => {
 addEventListener('pointerup', release);
 addEventListener('pointercancel', release);
 
+// ---- 指輪選び ----
+const RINGS = [['疾風','射程と突進が伸びる/覚醒: 攻撃中は無敵'], ['爆発','当たると爆発/覚醒: 空振りでも爆発'], ['落雷','当てると雷/覚醒: 周りに雷が落ち続ける'],
+  ['氷','相手が遅くなる/覚醒: 凍らせる'], ['毒','じわじわ削る/覚醒: 長く強い毒'], ['吸収','当てると回復/覚醒: 大回復'], ['突風','吹き飛ばし強化/覚醒: 竜巻'],
+  ['巨大化','判定が大きい/覚醒: 特大'], ['ブレイカー','ガードを削る/覚醒: ガード貫通'], ['飛燕','飛び道具/覚醒: 3方向']];
+let rings = [[], [], []], sel = 0, ready = false, phase = 'wait', game = {shots:[], bolts:[], L:0, R:W, score:[0,0]};
+try { const v = JSON.parse(localStorage.getItem('rings')); if (v?.length === 3) rings = v; } catch {}
+const count = (k, r) => rings[k].filter(v => v === r).length;
+const sendRings = () => { send({t:'rings', r:rings, ready}); try { localStorage.setItem('rings', JSON.stringify(rings)); } catch {} };
+function btn(label, fn, on) {
+  const b = document.createElement('button'); b.textContent = label; b.onclick = fn;
+  if (on) b.className = 'on';
+  return b;
+}
+function renderPick() {
+  $('slots').replaceChildren(...rings.map((list, k) => {
+    const row = document.createElement('div');
+    row.append(btn(HAND[k] + NAME[k], () => { sel = k; renderPick(); }, sel === k),
+      ...[0, 1, 2].map(i => btn(list[i] === undefined ? '空き' : RINGS[list[i]][0], () => { sel = k; list.splice(i, 1); ready = false; sendRings(); renderPick(); })));
+    return row;
+  }));
+  $('list').replaceChildren(...RINGS.map((r, i) => btn(r[0], () => {
+    $('desc').textContent = r[0] + ': ' + r[1];
+    if (rings[sel].length < 3) { rings[sel].push(i); ready = false; sendRings(); }
+    renderPick();
+  })));
+  $('ready').textContent = ready ? '相手を待っています…' : '準備OK';
+}
+$('ready').onclick = () => { ready = true; sendRings(); renderPick(); };
+
 // ---- 通信 ----
 let ws = null, myId = 0;
 const players = new Map(); // 他のプレイヤー
@@ -123,19 +157,22 @@ function connect() {
   let full = false;
   ws.onmessage = e => {
     const m = JSON.parse(e.data);
-    if (m.t === 'welcome') { myId = m.id; me.x = 150 + myId * 130; me.y = 200; me.vy = 0; }
-    if (m.t === 'full') { full = true; $('start').style.display = 'flex'; $('msg').textContent = 'この部屋は満員(6人)だよ'; $('go').style.display = 'none'; }
+    if (m.t === 'welcome') { myId = m.id; sendRings(); }
+    if (m.t === 'round') { Object.assign(me, {x:m.x, y:m.y, vy:0, kx:0, cd:[0,0,0], atk:null, dodge:0, lag:0, guard:false}); guardId = null; held.clear(); ready = false; renderPick(); }
+    if (m.t === 'full') { full = true; $('start').style.display = 'flex'; $('msg').textContent = 'この部屋は満員(2人)だよ'; $('go').style.display = 'none'; }
         if (m.t === 'cancel') me.atk = null;
     if (m.t === 'just') { me.just = 0.6; me.lag = 0; me.dodge = 0; me.dodgeCd = 0; me.atk = null; }
     if (m.t === 'hit') { me.kx = m.vx; me.vy = m.vy; me.atk = null; me.dodge = 0; stopGuard(); }
     if (m.t === 'fx') fx.push({x:m.x, y:m.y, s:m.s, life:0.8});
     if (m.t === 'w') {
+      phase = m.phase; game = m;
+      $('pick').style.display = phase === 'pick' ? 'flex' : 'none';
+      $('ptitle').textContent = `指輪を選ぼう 残り${m.left}秒  あなた ${m.score[myId]} - ${m.score[1 - myId]} 相手`;
       const ids = new Set();
       for (const q of m.p) {
         ids.add(q.id);
         if (q.id === myId) {
-          if (me.dead && !q.dead) { me.x = 150 + myId * 130; me.y = 100; me.vy = 0; me.cd = [0,0,0]; }
-          Object.assign(me, {hp:q.hp, gg:q.gg, stun:q.stun, dead:q.dead});
+          Object.assign(me, {hp:q.hp, gg:q.gg, stun:q.stun, dead:q.dead, slow:q.slow, pois:q.pois});
           if (q.stun) stopGuard();
           continue;
         }
@@ -172,12 +209,13 @@ function update(dt) {
   me.cd = me.cd.map(c => Math.max(0, c - dt));
   me.dodgeCd -= dt; me.lag -= dt; me.just -= dt;
   const free = !me.dead && !me.stun && !me.guard;
-  let vx = free && Math.abs(stick.x) > 0.2 ? stick.x * 320 : 0;
+  let vx = free && Math.abs(stick.x) > 0.2 ? stick.x * (me.slow ? 190 : 320) : 0;
   if (me.atk) {
     const s = SPEC[me.atk.k], e = (me.atk.e += dt);
     if (e < s.wind) vx *= 0.4;
     else if (me.atk.k === 1 && e < s.wind + s.act) { // チョキ突進
-      vx = Math.cos(me.atk.a) * 800; me.vy = Math.sin(me.atk.a) * 500;
+      const boost = 1 + 0.25 * count(1, 0);
+      vx = Math.cos(me.atk.a) * 800 * boost; me.vy = Math.sin(me.atk.a) * 500 * boost;
     }
     if (e > s.wind + s.act + s.rec) me.atk = null;
   }
@@ -222,8 +260,9 @@ function fighter(p, id, mine) {
   circle(p.x + cx * 9 + 7, p.y - 5, 4, '#173a5e', 0);
   if (atk) {
     const s = SPEC[atk.k], on = atk.e >= s.wind && atk.e <= s.wind + s.act;
-    const off = [40, 32, 55][atk.k];
-    if (on) { g.globalAlpha = 0.45; circle(p.x + cx * off, p.y + cy * off, [30, 24, 55][atk.k], ['#ff5a5f', '#3a86ff', '#ffbe0b'][atk.k], 0); g.globalAlpha = 1; }
+    const off = atk.off ?? [40, 32, 55][atk.k] * (1 + 0.2 * count(atk.k, 0));
+    const big = count(atk.k, 7), rad = atk.r ?? [30, 24, 55][atk.k] * (big === 3 ? 2.5 : 1 + 0.25 * big);
+    if (on) { g.globalAlpha = 0.45; circle(p.x + cx * off, p.y + cy * off, rad, ['#ff5a5f', '#3a86ff', '#ffbe0b'][atk.k], 0); g.globalAlpha = 1; }
     const d = atk.e < s.wind ? 24 : off; // ため中は手元
     text(HAND[atk.k], p.x + cx * d, p.y + cy * d, on ? [62, 50, 72][atk.k] : 40);
   } else circle(p.x + cx * 36, p.y + cy * 36, 19, '#ffe0bd');
@@ -232,6 +271,8 @@ function fighter(p, id, mine) {
   g.fillStyle = '#173a5e'; g.fillRect(p.x - 27, p.y - R - 16, 54, 9);
   g.fillStyle = '#6ee05a'; g.fillRect(p.x - 25, p.y - R - 14, p.hp / 2, 5);
   if (p.stun && !p.guard) text('💫', p.x, p.y - R - 30, 20);
+  if (p.pois) text('☠️', p.x + 30, p.y - R - 12, 16);
+  if (p.slow) text('❄️', p.x - 36, p.y - R - 12, 16);
   if (mine) text('▼', p.x, p.y - R - 32, 16);
 }
 function draw() {
@@ -243,6 +284,9 @@ function draw() {
     g.fillStyle = '#8a5a3b'; g.fillRect(p.x, p.y, p.w, h);
     g.fillStyle = '#5cbf4a'; g.fillRect(p.x, p.y, p.w, 10);
   }
+  g.fillStyle = 'rgba(255,40,60,.3)'; g.fillRect(0, 0, game.L, H); g.fillRect(game.R, 0, W - game.R, H);
+  for (const q of game.bolts) { g.globalAlpha = 0.35; circle(q.x, q.y, q.r, '#ffbe0b', 0); g.globalAlpha = 1; }
+  for (const q of game.shots) text(HAND[q.k], q.x, q.y, q.r * 1.8);
   players.forEach((p, id) => fighter(p, id));
   fighter(me, myId, true);
   for (const f of fx) text(f.s, f.x, f.y - (0.8 - f.life) * 40, 22, '#ffd23f');
@@ -265,10 +309,12 @@ function draw() {
       text(me.cd[b.n].toFixed(1), b.x, b.y, 18);
     }
   }
-  if (me.dead) text('やられた! すぐ復活するよ', vw / 2, vh / 3, 22);
+  if (phase === 'wait' && ws) text('相手を待っています(練習できるよ)', vw / 2, 48, 16);
+  if (phase === 'result') text(game.winner < 0 ? '引き分け!' : Math.max(...game.score) >= 2 ? (game.winner === myId ? '優勝!🎉' : '負け…') : (game.winner === myId ? '1本とった!' : '1本とられた'), vw / 2, vh / 3, 32);
+  if (phase === 'fight') text(`${game.score[myId]} - ${game.score[1 - myId]}` + (game.speed ? '  ⚠️縮小 ' + '▶'.repeat(game.speed) : ''), vw / 2, 22, 18);
   if (room && ws) {
     g.fillStyle = '#fff'; g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.font = 'bold 15px sans-serif';
-    g.fillText(`部屋 ${room}  ${players.size + 1}/6人`, 12, 22);
+    g.fillText(`部屋 ${room}  ${players.size + 1}/2人`, 12, 22);
   }
   if (vh > vw) {
     g.fillStyle = '#fff'; g.textAlign = 'center';
