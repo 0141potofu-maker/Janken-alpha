@@ -28,7 +28,7 @@ const $ = id => document.getElementById(id);
 const cv = $('c'), g = cv.getContext('2d');
 const W = 960, H = 540, R = 24;
 const COLORS = ['#ff5a5f', '#3a86ff', '#ffbe0b', '#2ec4b6', '#9b5de5', '#ff8fab'];
-const PLATS = [ {x:40, y:440, w:880, solid:true}, {x:180, y:320, w:150}, {x:630, y:320, w:150} ];
+const PLATS = [ {x:0, y:440, w:W, solid:true}, {x:180, y:320, w:150}, {x:630, y:320, w:150} ];
 
 // ---- 拡大・スクロール・長押しメニューの防止 ----
 ['touchstart', 'touchmove', 'touchend'].forEach(n => cv.addEventListener(n, e => e.preventDefault(), {passive:false}));
@@ -48,14 +48,52 @@ function resize() {
 addEventListener('resize', resize); resize();
 
 // ---- 操作 ----
+const HAND = ['✊', '✌️', '✋'], NAME = ['グー', 'チョキ', 'パー'];
+const SPEC = [ {wind:0.40, act:0.12, rec:0.45, cd:3}, {wind:0.15, act:0.20, rec:0.25, cd:2}, {wind:0.25, act:0.15, rec:0.15, cd:1.2} ]; // server.jsと合わせる
 const stick = {id:null, bx:0, by:0, x:0, y:0};
-let jumpId = null, jumpQueued = false;
-const jumpBtn = () => ({x: vw - 80, y: vh - 70, r: 46});
+let jumpQueued = false, guardId = null;
+const held = new Map(); // 指 -> ボタン
+const buttons = () => [
+  {n:'jump', label:'ジャンプ', x:vw - 65, y:vh - 65, r:44},
+  {n:0, label:'✊', x:vw - 170, y:vh - 58, r:36},
+  {n:1, label:'✌️', x:vw - 145, y:vh - 145, r:36},
+  {n:2, label:'✋', x:vw - 58, y:vh - 170, r:36},
+  {n:'guard', label:'ガード', x:vw - 255, y:vh - 55, r:34},
+];
+const send = m => ws?.readyState === 1 && ws.send(JSON.stringify(m));
+const tilted = () => Math.hypot(stick.x, stick.y) > 0.35;
+
+function attack(k) {
+  if (me.dead || me.stun || me.atk || me.dodge > 0 || me.lag > 0 || me.cd[k] > 0) return;
+  if (guardId !== null) stopGuard();
+  me.atk = {k, a:me.a, e:0};
+  me.cd[k] = SPEC[k].cd;
+  send({t:'atk', k, a:me.a});
+}
+function guardOrDodge(id) {
+  if (me.dead || me.stun || me.lag > 0 || me.dodge > 0) return;
+  if (me.ground && !tilted()) { if (me.atk) return; guardId = id; me.guard = true; send({t:'g', on:true}); return; }
+  if (me.dodgeCd > 0 || (!me.ground && me.airDodged)) return;
+  if (!me.ground) me.airDodged = true;
+  me.dodge = 0.28; me.dodgeCd = 0.8; me.atk = null;
+  me.dx = tilted() ? stick.x * 550 : 0;
+  me.dy = tilted() && !me.ground ? stick.y * 550 : 0;
+  send({t:'dodge'});
+}
+function stopGuard() {
+  if (guardId === null) return;
+  guardId = null; me.guard = false; me.lag = me.just > 0 ? 0 : 0.2;
+  send({t:'g', on:false});
+}
 
 cv.addEventListener('pointerdown', e => {
-  const b = jumpBtn();
-  if (Math.hypot(e.clientX - b.x, e.clientY - b.y) < b.r + 16) { jumpId = e.pointerId; jumpQueued = true; }
-  else if (e.clientX < vw / 2 && stick.id === null) Object.assign(stick, {id:e.pointerId, bx:e.clientX, by:e.clientY, x:0, y:0});
+  const b = buttons().find(b => Math.hypot(e.clientX - b.x, e.clientY - b.y) < b.r + 8);
+  if (b) {
+    held.set(e.pointerId, b.n);
+    if (b.n === 'jump') jumpQueued = true;
+    else if (b.n === 'guard') guardOrDodge(e.pointerId);
+    else attack(b.n);
+  } else if (e.clientX < vw / 2 && stick.id === null) Object.assign(stick, {id:e.pointerId, bx:e.clientX, by:e.clientY, x:0, y:0});
 });
 cv.addEventListener('pointermove', e => {
   if (e.pointerId !== stick.id) return;
@@ -66,7 +104,8 @@ cv.addEventListener('pointermove', e => {
 });
 const release = e => {
   if (e.pointerId === stick.id) Object.assign(stick, {id:null, x:0, y:0});
-  if (e.pointerId === jumpId) jumpId = null;
+  if (e.pointerId === guardId) stopGuard();
+  held.delete(e.pointerId);
 };
 addEventListener('pointerup', release);
 addEventListener('pointercancel', release);
@@ -74,7 +113,8 @@ addEventListener('pointercancel', release);
 // ---- 通信 ----
 let ws = null, myId = 0;
 const players = new Map(); // 他のプレイヤー
-const me = {x:480, y:300, vy:0, a:0, ground:false};
+const me = {x:480, y:300, vy:0, a:0, ground:false, hp:100, gg:100, cd:[0,0,0], atk:null, lag:0, dodge:0, dodgeCd:0, kx:0, ky:0};
+let fx = [];
 const url = new URL(location.href);
 let room = (url.searchParams.get('room') || '').toUpperCase();
 
@@ -85,11 +125,25 @@ function connect() {
     const m = JSON.parse(e.data);
     if (m.t === 'welcome') { myId = m.id; me.x = 150 + myId * 130; me.y = 200; me.vy = 0; }
     if (m.t === 'full') { full = true; $('start').style.display = 'flex'; $('msg').textContent = 'この部屋は満員(6人)だよ'; $('go').style.display = 'none'; }
-    if (m.t === 'leave') players.delete(m.id);
-    if (m.t === 's') {
-      const p = players.get(m.id) || {x:m.x, y:m.y};
-      Object.assign(p, {tx:m.x, ty:m.y, a:m.a});
-      players.set(m.id, p);
+        if (m.t === 'cancel') me.atk = null;
+    if (m.t === 'just') { me.just = 0.6; me.lag = 0; me.dodge = 0; me.dodgeCd = 0; me.atk = null; }
+    if (m.t === 'hit') { me.kx = m.vx; me.vy = m.vy; me.atk = null; me.dodge = 0; stopGuard(); }
+    if (m.t === 'fx') fx.push({x:m.x, y:m.y, s:m.s, life:0.8});
+    if (m.t === 'w') {
+      const ids = new Set();
+      for (const q of m.p) {
+        ids.add(q.id);
+        if (q.id === myId) {
+          if (me.dead && !q.dead) { me.x = 150 + myId * 130; me.y = 100; me.vy = 0; me.cd = [0,0,0]; }
+          Object.assign(me, {hp:q.hp, gg:q.gg, stun:q.stun, dead:q.dead});
+          if (q.stun) stopGuard();
+          continue;
+        }
+        const p = players.get(q.id) || {x:q.x, y:q.y};
+        Object.assign(p, q, {x:p.x, y:p.y, tx:q.x, ty:q.y, guard:q.g});
+        players.set(q.id, p);
+      }
+      players.forEach((_, id) => ids.has(id) || players.delete(id));
     }
   };
   ws.onclose = () => { players.clear(); if (!full) setTimeout(connect, 1500); };
@@ -110,27 +164,41 @@ $('invite').onclick = async () => {
   catch { $('invite').textContent = '部屋コード: ' + room; }
   setTimeout(() => $('invite').textContent = '招待リンクをコピー', 2000);
 };
-setInterval(() => {
-  if (ws?.readyState === 1) ws.send(JSON.stringify({t:'s', x:Math.round(me.x), y:Math.round(me.y), a:+me.a.toFixed(2)}));
-}, 33);
+setInterval(() => send({t:'s', x:Math.round(me.x), y:Math.round(me.y), a:+me.a.toFixed(2)}), 33);
 
 // ---- 移動 ----
 function update(dt) {
-  if (Math.hypot(stick.x, stick.y) > 0.25) me.a = Math.atan2(stick.y, stick.x); // 最後の向きを覚える
-  if (Math.abs(stick.x) > 0.2) me.x = Math.max(R, Math.min(W - R, me.x + stick.x * 320 * dt));
-  if (jumpQueued && me.ground) me.vy = -700;
+  if (tilted()) me.a = Math.atan2(stick.y, stick.x); // 最後の向きを覚える
+  me.cd = me.cd.map(c => Math.max(0, c - dt));
+  me.dodgeCd -= dt; me.lag -= dt; me.just -= dt;
+  const free = !me.dead && !me.stun && !me.guard;
+  let vx = free && Math.abs(stick.x) > 0.2 ? stick.x * 320 : 0;
+  if (me.atk) {
+    const s = SPEC[me.atk.k], e = (me.atk.e += dt);
+    if (e < s.wind) vx *= 0.4;
+    else if (me.atk.k === 1 && e < s.wind + s.act) { // チョキ突進
+      vx = Math.cos(me.atk.a) * 800; me.vy = Math.sin(me.atk.a) * 500;
+    }
+    if (e > s.wind + s.act + s.rec) me.atk = null;
+  }
+  if (jumpQueued && me.ground && free) me.vy = -700;
   jumpQueued = false;
   const before = me.y + R;
   me.vy = Math.min(me.vy + 1800 * dt, 900);
+  if (me.dodge > 0) {
+    vx = me.dx; if (!me.ground) me.vy = me.dy;
+    if ((me.dodge -= dt) <= 0) me.lag = 0.3; // 回避の後隙
+  }
+  me.x = Math.max(R, Math.min(W - R, me.x + (vx + me.kx) * dt));
+  me.kx *= Math.pow(0.02, dt);
   me.y += me.vy * dt;
   me.ground = false;
   for (const p of PLATS) {
-    const drop = !p.solid && stick.y > 0.8; // 下に倒すとすり抜け
+    const drop = !p.solid && stick.y > 0.8 && !me.guard; // 下に倒すとすり抜け
     if (!drop && me.vy >= 0 && before <= p.y + 1 && me.y + R >= p.y && me.x > p.x - 10 && me.x < p.x + p.w + 10) {
-      me.y = p.y - R; me.vy = 0; me.ground = true;
+      me.y = p.y - R; me.vy = 0; me.ground = true; me.airDodged = false;
     }
   }
-  if (me.y > H + 100) { me.y = 100; me.x = W / 2; me.vy = 0; }
 }
 
 // ---- 描画 ----
@@ -139,17 +207,32 @@ function circle(x, y, r, fill, line = 3) {
   g.fillStyle = fill; g.fill();
   if (line) { g.lineWidth = line; g.strokeStyle = '#173a5e'; g.stroke(); }
 }
+function text(s, x, y, size, color = '#fff') {
+  g.font = `bold ${size}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.lineWidth = 4; g.strokeStyle = '#173a5e'; g.strokeText(s, x, y);
+  g.fillStyle = color; g.fillText(s, x, y);
+}
 function fighter(p, id, mine) {
-  const a = p.a || 0, cx = Math.cos(a), cy = Math.sin(a);
-  circle(p.x - cy * 14 - cx * 14, p.y + cx * 14 - cy * 14, 15, '#ffe0bd'); // 奥の手
+  if (p.dead) return;
+  const atk = p.atk, a = atk ? atk.a : p.a || 0, cx = Math.cos(a), cy = Math.sin(a);
+  g.globalAlpha = (mine ? p.dodge > 0 : p.inv) ? 0.35 : 1;
+  circle(p.x - cy * 14 - cx * 14, p.y + cx * 14 - cy * 14, 15, '#ffe0bd');
   circle(p.x, p.y, R, COLORS[id]);
   circle(p.x + cx * 9 - 7, p.y - 5, 4, '#173a5e', 0);
   circle(p.x + cx * 9 + 7, p.y - 5, 4, '#173a5e', 0);
-  circle(p.x + cx * 36, p.y + cy * 36, 19, '#ffe0bd'); // 向いている側の手
-  if (mine) {
-    g.fillStyle = '#fff'; g.font = 'bold 16px sans-serif'; g.textAlign = 'center';
-    g.fillText('▼', p.x, p.y - R - 16);
-  }
+  if (atk) {
+    const s = SPEC[atk.k], on = atk.e >= s.wind && atk.e <= s.wind + s.act;
+    const off = [40, 32, 55][atk.k];
+    if (on) { g.globalAlpha = 0.45; circle(p.x + cx * off, p.y + cy * off, [30, 24, 55][atk.k], ['#ff5a5f', '#3a86ff', '#ffbe0b'][atk.k], 0); g.globalAlpha = 1; }
+    const d = atk.e < s.wind ? 24 : off; // ため中は手元
+    text(HAND[atk.k], p.x + cx * d, p.y + cy * d, on ? [62, 50, 72][atk.k] : 40);
+  } else circle(p.x + cx * 36, p.y + cy * 36, 19, '#ffe0bd');
+  g.globalAlpha = 1;
+  if (p.guard) { g.globalAlpha = 0.45; circle(p.x, p.y, 20 + 24 * p.gg / 100, '#7fe7ff'); g.globalAlpha = 1; }
+  g.fillStyle = '#173a5e'; g.fillRect(p.x - 27, p.y - R - 16, 54, 9);
+  g.fillStyle = '#6ee05a'; g.fillRect(p.x - 25, p.y - R - 14, p.hp / 2, 5);
+  if (p.stun && !p.guard) text('💫', p.x, p.y - R - 30, 20);
+  if (mine) text('▼', p.x, p.y - R - 32, 16);
 }
 function draw() {
   g.fillStyle = '#173a5e'; g.fillRect(0, 0, vw, vh);
@@ -162,6 +245,7 @@ function draw() {
   }
   players.forEach((p, id) => fighter(p, id));
   fighter(me, myId, true);
+  for (const f of fx) text(f.s, f.x, f.y - (0.8 - f.life) * 40, 22, '#ffd23f');
   g.restore();
 
   // スティックとジャンプボタン(画面基準)
@@ -169,13 +253,21 @@ function draw() {
   g.globalAlpha = 0.6;
   circle(sx, sy, 55, '#fff');
   circle(sx + stick.x * 45, sy + stick.y * 45, 26, '#ffd23f');
-  const b = jumpBtn();
-  circle(b.x, b.y, b.r, jumpId === null ? '#fff' : '#ffd23f');
-  g.globalAlpha = 1;
-  g.fillStyle = '#173a5e'; g.textAlign = 'center'; g.font = 'bold 15px sans-serif';
-  g.fillText('ジャンプ', b.x, b.y + 5);
+  for (const b of buttons()) {
+    g.globalAlpha = 0.7;
+    circle(b.x, b.y, b.r, [...held.values()].includes(b.n) ? '#ffd23f' : '#fff');
+    g.globalAlpha = 1;
+    const hand = typeof b.n === 'number';
+    text(b.label, b.x, b.y, hand ? 32 : 15);
+    if (hand && me.cd[b.n] > 0) {
+      g.fillStyle = 'rgba(23,58,94,.75)'; g.beginPath(); g.moveTo(b.x, b.y);
+      g.arc(b.x, b.y, b.r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * me.cd[b.n] / SPEC[b.n].cd); g.fill();
+      text(me.cd[b.n].toFixed(1), b.x, b.y, 18);
+    }
+  }
+  if (me.dead) text('やられた! すぐ復活するよ', vw / 2, vh / 3, 22);
   if (room && ws) {
-    g.fillStyle = '#fff'; g.textAlign = 'left';
+    g.fillStyle = '#fff'; g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.font = 'bold 15px sans-serif';
     g.fillText(`部屋 ${room}  ${players.size + 1}/6人`, 12, 22);
   }
   if (vh > vw) {
@@ -189,7 +281,8 @@ function loop(now) {
   const dt = Math.min((now - last) / 1000, 0.033); last = now;
   if (ws) update(dt);
   const k = Math.min(1, dt * 20);
-  players.forEach(p => { p.x += (p.tx - p.x) * k; p.y += (p.ty - p.y) * k; });
+  players.forEach(p => { p.x += (p.tx - p.x) * k; p.y += (p.ty - p.y) * k; if (p.atk) p.atk.e += dt; });
+  fx = fx.filter(f => (f.life -= dt) > 0);
   draw();
   requestAnimationFrame(loop);
 }
