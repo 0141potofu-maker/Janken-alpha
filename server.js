@@ -11,6 +11,7 @@ const ATK = [
 ];
 const JUST = 0.2; // ジャスト受付(秒)
 const rooms = new Map();
+const HP = 130; // 体力
 const BRW = 4200; // バトロワの横幅
 const SPOTS = [[200,416],[600,416],[900,296],[1150,176],[1500,416],[1800,296],[2100,56],[2100,296],[2400,296],[2700,416],[3050,176],[3300,296],[3600,416],[4000,416]];
 const rnd = a => a[Math.random() * a.length | 0];
@@ -29,7 +30,7 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ server, maxPayload: 1024 });
 const send = (ws, m) => ws.bot ? ws.bot(m) : ws.readyState === 1 && ws.send(JSON.stringify(m));
 const all = (room, m) => room.forEach(ws => send(ws, m));
-const fresh = () => ({ hp: 100, gg: 100, atk: null, guard: false, gStart: 0, dStart: -9, stun: 0, dead: false, slow: 0, pois: 0, poisD: 0, boltAt: 0, pa: 0, paEnd: 0 });
+const fresh = () => ({ hp: HP, gg: 100, atk: null, guard: false, gStart: 0, dStart: -9, stun: 0, dead: false, slow: 0, pois: 0, poisD: 0, boltAt: 0, pa: 0, paEnd: 0 });
 // 指輪: 0疾風 1爆発 2落雷 3氷 4毒 5吸収 6突風 7巨大化 8ブレイカー 9飛燕
 const count = (p, k) => { const n = Array(10).fill(0); p.rings[k].forEach(r => n[r]++); return p.paEnd > now() ? n.map(v => v && 3) : n; };
 function startAtk(p, k, a, t) {
@@ -59,13 +60,19 @@ function think(G, w, t, dt) {
   if (goal && p.stun <= t) {
     const dx = goal.x - p.x, dy = goal.y - p.y, dist = Math.hypot(dx, dy);
     p.a = Math.atan2(dy, dx);
-    if (Math.abs(dx) > 55) vx = Math.sign(dx) * 200;
+    if (Math.abs(dx) > 55) vx = Math.sign(dx) * 260;
     if (p.x < G.L + 80) vx = 220; if (p.x > G.R - 80) vx = -220;
-    if (floor && dy < -70 && Math.random() < 0.05) w.vy = -700;
-    if (dist < 110 && t > w.wait && !p.guard) {
-      w.wait = t + 0.5 + Math.random() * 0.6;
-      if (goal === foe && foe.atk && Math.random() < 0.3) { p.guard = true; p.gStart = t; w.wait = t + 0.5; }
-      else startAtk(p, Math.random() * 3 | 0, p.a, t);
+    if (floor && dy < -70 && Math.random() < 0.12) w.vy = -700;
+    if (dist < 170 && t > w.wait && !p.guard) {
+      w.wait = t + 0.2 + Math.random() * 0.25;
+      if (goal === foe && foe.atk && Math.random() < 0.15) { p.guard = true; p.gStart = t; w.wait = t + 0.5; }
+      else {
+        // 相手の技に勝つ手を狙う。遠いときはチョキで突っ込む
+        let k = dist > 90 ? 1 : Math.random() * 3 | 0;
+        if (goal === foe && foe.atk && Math.random() < 0.7) k = (foe.atk.k + 2) % 3;
+        if (p.cd[k] > t) k = [0, 1, 2].find(i => p.cd[i] <= t) ?? k;
+        startAtk(p, k, p.a, t);
+      }
     }
     if (t > w.wait) p.guard = false;
     if (t >= p.pa && G.phase === 'fight') { p.paEnd = t + 10; p.pa = t + 55; fx(G, p.x, p.y - 60, 'プラスアルファ!'); }
@@ -117,7 +124,7 @@ wss.on('connection', (ws, req) => {
     if (m.t === 'start' && G.br && G.phase === 'lobby') {
       for (let i = 0; i < 6; i++) if (![...G.set].some(o => o.id === i)) addBot(G, i);
       setPhase(G, 'fight'); G.set.forEach(o => (o.p.pa = now() + 45)); G.began = G.spawned = now();
-      for (let i = 0; i < 30; i++) spawn(G);
+      for (let i = 0; i < 15; i++) spawn(G);
     }
     if (m.t === 'swap' && p.pend) {
       const { k, r } = p.pend; p.pend = null;
@@ -163,7 +170,7 @@ function damage(G, A, B, h) {
   if (n[3]) b.slow = t + 1 + 0.5 * n[3];
   if (n[3] === 3) { b.stun = t + 1; fx(G, b.x, b.y - 55, '凍結!'); }
   if (n[4]) { b.pois = t + (n[4] === 3 ? 6 : 3); b.poisD = 2 * n[4]; }
-  if (n[5]) a.hp = Math.min(100, a.hp + dmg * (n[5] === 3 ? 1 : 0.2 * n[5]));
+  if (n[5]) a.hp = Math.min(HP, a.hp + dmg * (n[5] === 3 ? 1 : 0.2 * n[5]));
   send(B, { t: 'hit', vx: Math.cos(h.ang) * kb, vy: Math.sin(h.ang) * kb - kb * 0.5 });
   fx(G, b.x, b.y - 30, '-' + Math.round(dmg));
 }
@@ -198,7 +205,7 @@ function step(G, t, dt) {
     const p = ws.p;
     if (!G.br || p.dead) continue;
     G.items = G.items.filter(it => {
-      if (it.r < 0) { if (Math.hypot(it.x - p.x, it.y - p.y) > 40) return true; p.hp = Math.min(100, p.hp + 30); fx(G, it.x, it.y - 30, '+30'); return false; }
+      if (it.r < 0) { if (Math.hypot(it.x - p.x, it.y - p.y) > 40) return true; p.hp = Math.min(HP, p.hp + 30); fx(G, it.x, it.y - 30, '+30'); return false; }
       if (!phaseOf(p, t) || p.atk.took || p.pend || !touch(circleOf(p), it, 18)) return true;
       const k = p.atk.k; p.atk.took = true;
       if (p.rings[k].length < 3) { p.rings[k].push(it.r); mine(ws); }
@@ -260,9 +267,9 @@ function step(G, t, dt) {
   });
   // 毒・ガード・エリア縮小
   const over = G.phase === 'fight' && t - G.began > (G.br ? 30 : 50);
-  if (G.br && G.phase === 'fight' && t - G.spawned > 5) { G.spawned = t; if (G.items.length < 40) spawn(G); }
+  if (G.br && G.phase === 'fight' && t - G.spawned > 10) { G.spawned = t; if (G.items.length < 20) spawn(G); }
   const total = list.reduce((v, ws) => v + ws.p.hp, 0);
-  G.speed = !G.br && over && G.R - G.L > 300 ? (total >= 150 ? 3 : total >= 80 ? 2 : 1) : 0;
+  G.speed = !G.br && over && G.R - G.L > 300 ? (total >= 195 ? 3 : total >= 105 ? 2 : 1) : 0;
   const v = G.br ? (over && G.R - G.L > 600 ? 12 : 0) : [0, 4, 8, 14][G.speed];
   G.L += v * dt; G.R -= v * dt;
   for (const { p } of list) {
@@ -275,8 +282,8 @@ function step(G, t, dt) {
     p.hp = Math.max(0, p.hp);
     if (G.phase === 'fight' && !p.hp) p.dead = true;
     if (G.br && alive && p.dead) { p.rings.flat().forEach(r => drop(G, r, p.x + Math.random() * 160 - 80, p.y)); p.atk = null; }
-    if (G.phase === 'lobby') p.hp = 100;
-    if (G.phase === 'wait') p.hp = 100;
+    if (G.phase === 'lobby') p.hp = HP;
+    if (G.phase === 'wait') p.hp = HP;
   }
 }
 
