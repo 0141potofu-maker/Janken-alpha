@@ -12,11 +12,15 @@ const ATK = [
 const JUST = 0.2; // ジャスト受付(秒)
 const rooms = new Map();
 const HP = 130; // 体力
-const BRW = 4200; // バトロワの横幅
-const SPOTS = [[200,416],[600,416],[900,296],[1150,176],[1500,416],[1800,296],[2100,56],[2100,296],[2400,296],[2700,416],[3050,176],[3300,296],[3600,416],[4000,416]];
+const BRW = 8000, BRH = 1600, BRGROUND = 1500; // バトロワの広さ
+// 足場は11段。段ごとに左右へ半分ずらす
+const LEDGES = [[180,320,150],[630,320,150]]; // タイマン用
+const BRLEDGES = [];
+for (let t = 1; t <= 11; t++) for (let x = 100 + (t % 2) * 260; x < BRW - 300; x += 520) BRLEDGES.push([x, BRGROUND - 120 * t, 260]);
+const SPOTS = BRLEDGES.map(([x, y, w]) => [x + w / 2, y - 24]).concat(Array.from({ length: 20 }, (_, i) => [200 + i * 400, BRGROUND - 24]));
 const rnd = a => a[Math.random() * a.length | 0];
 const drop = (G, r, x, y) => G.items.push({ id: ++G.seq, r, x: Math.max(30, Math.min(G.W - 30, x)), y });
-const spawn = G => { const [x, y] = rnd(SPOTS.filter(([x]) => x > G.L && x < G.R).concat([[G.W / 2, 416]])); drop(G, Math.random() < 0.12 ? -1 : Math.random() * 10 | 0, x + Math.random() * 120 - 60, y); };
+const spawn = G => { const [x, y] = rnd(SPOTS.filter(([x]) => x > G.L && x < G.R).concat([[G.W / 2, BRGROUND - 24]])); drop(G, Math.random() < 0.12 ? -1 : Math.random() * 10 | 0, x + Math.random() * 120 - 60, y); };
 const mine = ws => send(ws, { t: 'own', r: ws.p.rings });
 const now = () => performance.now() / 1000;
 
@@ -40,9 +44,8 @@ function startAtk(p, k, a, t) {
   p.cd[k] = t + (p.paEnd > t ? s.cd / 2 : s.cd); p.guard = false;
 }
 // ===== コンピューター =====
-const LEDGES = [[180,320,150],[630,320,150],[820,320,220],[1060,200,180],[1420,320,160],[1720,320,180],[1950,200,300],[2040,80,120],[2320,320,180],[2620,320,160],[2960,200,180],[3200,320,220],[3750,320,200]];
 function addBot(G, id) {
-  const w = { id, alive: true, p: { x: 200 + id * 760, y: 416, a: 0, cd: [0, 0, 0], rings: [[], [], []], ...fresh() }, vy: 0, kx: 0, wait: 0 };
+  const w = { id, alive: true, p: { x: G.br ? 300 + id * 1480 : START[id][0], y: G.br ? BRGROUND - 24 : 416, a: 0, cd: [0, 0, 0], rings: [[], [], []], ...fresh() }, vy: 0, kx: 0, wait: 0 };
   w.bot = m => {
     if (m.t === 'hit') { w.kx = m.vx; w.vy = m.vy; }
     if (m.t === 'round' && !G.br) { w.p.rings = [0, 1, 2].map(() => [Math.random() * 10 | 0, Math.random() * 10 | 0]); w.p.ready = true; }
@@ -53,9 +56,9 @@ function think(G, w, t, dt) {
   const p = w.p;
   if (p.dead) return;
   const foe = [...G.set].filter(o => o !== w && !o.p.dead).map(o => o.p).sort((a, b) => Math.abs(a.x - p.x) - Math.abs(b.x - p.x))[0];
-  const item = G.items.find(it => Math.abs(it.x - p.x) < 250 && Math.abs(it.y - p.y) < 60);
+  const item = G.items.find(it => Math.abs(it.x - p.x) < 600 && Math.abs(it.y - p.y) < 140);
   const goal = item && (!foe || Math.abs(foe.x - p.x) > 200) ? item : foe;
-  const floor = p.y >= 415 || w.vy === 0;
+  const floor = w.vy === 0;
   let vx = 0;
   if (goal && p.stun <= t) {
     const dx = goal.x - p.x, dy = goal.y - p.y, dist = Math.hypot(dx, dy);
@@ -63,6 +66,7 @@ function think(G, w, t, dt) {
     if (Math.abs(dx) > 55) vx = Math.sign(dx) * 260;
     if (p.x < G.L + 80) vx = 220; if (p.x > G.R - 80) vx = -220;
     if (floor && dy < -70 && Math.random() < 0.12) w.vy = -700;
+    if (floor && dy > 80 && Math.random() < 0.1) w.drop = t + 0.25; // 下の足場へ降りる
     if (dist < 170 && t > w.wait && !p.guard) {
       w.wait = t + 0.2 + Math.random() * 0.25;
       if (goal === foe && foe.atk && Math.random() < 0.15) { p.guard = true; p.gStart = t; w.wait = t + 0.5; }
@@ -84,7 +88,7 @@ function think(G, w, t, dt) {
   p.x = Math.max(24, Math.min(G.W - 24, p.x + (vx * (p.slow > t ? 0.6 : 1) + w.kx) * dt));
   w.kx *= Math.pow(0.02, dt);
   p.y += w.vy * dt;
-  for (const [x, y, width] of [[0, 440, G.W], ...(G.br ? LEDGES : LEDGES.slice(0, 2))])
+  for (const [x, y, width] of [[0, G.br ? BRGROUND : 440, G.W], ...(w.drop > t ? [] : G.br ? BRLEDGES : LEDGES)])
     if (w.vy >= 0 && before <= y + 1 && p.y + 24 >= y && p.x > x - 10 && p.x < x + width + 10) { p.y = y - 24; w.vy = 0; }
 }
 const clean = v => [0, 1, 2].map(k => (Array.isArray(v?.[k]) ? v[k] : []).filter(r => Number.isInteger(r) && r >= 0 && r < 10).slice(0, 3));
@@ -93,7 +97,7 @@ const START = [[250, 416], [710, 416]];
 function setPhase(G, phase, sec = 0) {
   G.phase = phase; G.end = now() + sec; G.shots = []; G.bolts = []; G.L = 0; G.R = G.W; G.items = [];
   G.set.forEach(ws => {
-    Object.assign(ws.p, fresh(), { cd: [0, 0, 0], ready: false, x: G.br ? 200 + ws.id * 760 : START[ws.id][0], y: 416, pend: null });
+    Object.assign(ws.p, fresh(), { cd: [0, 0, 0], ready: false, x: G.br ? 300 + ws.id * 1480 : START[ws.id][0], y: G.br ? BRGROUND - 24 : 416, pend: null });
     if (G.br) { ws.p.rings = [[], [], []]; mine(ws); }
     if (phase !== 'result') send(ws, { t: 'round', x: ws.p.x, y: ws.p.y });
   });
@@ -111,7 +115,7 @@ wss.on('connection', (ws, req) => {
   ws.alive = true;
   G.set.add(ws); rooms.set(key, G);
   if (br && G.phase !== 'lobby') p.dead = true; // 途中参加は観戦
-  send(ws, { t: 'welcome', id: ws.id });
+  send(ws, { t: 'welcome', id: ws.id, plats: br ? BRLEDGES : null, W: G.W, H: br ? BRH : 540, ground: br ? BRGROUND : 440 });
   if (!br && req.url.includes('cpu=1') && G.set.size === 1) addBot(G, 1);
   if (!br && G.set.size === 2) { G.score = [0, 0]; G.msg = ''; setPhase(G, 'pick', 60); }
 
@@ -270,7 +274,7 @@ function step(G, t, dt) {
   if (G.br && G.phase === 'fight' && t - G.spawned > 10) { G.spawned = t; if (G.items.length < 20) spawn(G); }
   const total = list.reduce((v, ws) => v + ws.p.hp, 0);
   G.speed = !G.br && over && G.R - G.L > 300 ? (total >= 195 ? 3 : total >= 105 ? 2 : 1) : 0;
-  const v = G.br ? (over && G.R - G.L > 600 ? 12 : 0) : [0, 4, 8, 14][G.speed];
+  const v = G.br ? (over && G.R - G.L > 600 ? 25 : 0) : [0, 4, 8, 14][G.speed];
   G.L += v * dt; G.R -= v * dt;
   for (const { p } of list) {
     const alive = !p.dead;
