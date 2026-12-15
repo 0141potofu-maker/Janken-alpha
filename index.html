@@ -36,8 +36,7 @@ const $ = id => document.getElementById(id);
 const cv = $('c'), g = cv.getContext('2d');
 const W = 960, H = 540, R = 24;
 const COLORS = ['#ff5a5f', '#3a86ff', '#ffbe0b', '#2ec4b6', '#9b5de5', '#ff8fab'];
-const BR = [ [0,440,4200], [180,320,150], [630,320,150], [820,320,220], [1060,200,180], [1420,320,160], [1720,320,180], [1950,200,300], [2040,80,120], [2320,320,180], [2620,320,160], [2960,200,180], [3200,320,220], [3750,320,200] ].map(([x,y,w], i) => ({x, y, w, solid:!i}));
-let WW = W, br = false, cpu = false, shake = 0, camX = 0, watch = 0, ac = null;
+let WW = W, HH = H, camY = 0, br = false, cpu = false, shake = 0, camX = 0, watch = 0, ac = null;
 let PLATS = [ {x:0, y:440, w:W, solid:true}, {x:180, y:320, w:150}, {x:630, y:320, w:150} ];
 
 // ---- 拡大・スクロール・長押しメニューの防止 ----
@@ -164,7 +163,7 @@ function connect() {
   let full = false;
   ws.onmessage = e => {
     const m = JSON.parse(e.data);
-    if (m.t === 'welcome') { myId = m.id; if (br) rings = [[],[],[]]; else sendRings(); }
+    if (m.t === 'welcome') { myId = m.id; if (br) { WW = m.W; HH = m.H; PLATS = [{x:0, y:m.ground, w:m.W, solid:true}, ...m.plats.map(([x, y, w]) => ({x, y, w}))]; } if (br) rings = [[],[],[]]; else sendRings(); }
     if (m.t === 'own') rings = m.r;
     if (m.t === 'hit') { shake = 0.25; navigator.vibrate?.(60); }
     if (m.t === 'fx') {
@@ -228,7 +227,7 @@ function faint() {
   o.connect(v).connect(ac.destination); o.start(); o.stop(ac.currentTime + 0.4);
 }
 const begin = mode => {
-  br = mode; if (br) { PLATS = BR; WW = 4200; url.searchParams.set('mode', 'br'); } else url.searchParams.delete('mode');
+  br = mode; if (br) { url.searchParams.set('mode', 'br'); } else url.searchParams.delete('mode');
   try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch {}
   if (!/^[A-Z0-9]{4}$/.test(room)) {
     room = Array.from({length:4}, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.random() * 32 | 0]).join('');
@@ -331,13 +330,14 @@ function draw() {
   const target = me.dead && br && alive.length ? players.get(alive[watch % alive.length].id) || me : me;
   camX = Math.max(0, Math.min(WW - W, target.x - W / 2));
   g.fillStyle = '#8ed1fc'; g.fillRect(0, 0, W, H);
-  g.translate(-camX, 0);
+  camY = Math.max(0, Math.min(HH - H, target.y - H * 0.6));
+  g.translate(-camX, -camY);
   for (const p of PLATS) {
-    const h = p.solid ? H - p.y : 16;
+    const h = p.solid ? HH - p.y : 16;
     g.fillStyle = '#8a5a3b'; g.fillRect(p.x, p.y, p.w, h);
     g.fillStyle = '#5cbf4a'; g.fillRect(p.x, p.y, p.w, 10);
   }
-  g.fillStyle = 'rgba(255,40,60,.3)'; g.fillRect(0, 0, game.L, H); g.fillRect(game.R, 0, WW - game.R, H);
+  g.fillStyle = 'rgba(255,40,60,.3)'; g.fillRect(0, 0, game.L, HH); g.fillRect(game.R, 0, WW - game.R, HH);
   for (const it of game.items || []) {
     circle(it.x, it.y, 17, it.r < 0 ? '#ff8fab' : '#ffd23f');
     text(it.r < 0 ? '♥' : RINGS[it.r][0].slice(0, 2), it.x, it.y, it.r < 0 ? 18 : 12);
@@ -350,10 +350,10 @@ function draw() {
   g.restore();
   if (br) {
     const mw = Math.min(320, vw * 0.4), mx = (vw - mw) / 2, s = mw / WW;
-    g.fillStyle = 'rgba(255,60,80,.8)'; g.fillRect(mx, 8, mw, 10);
-    g.fillStyle = '#bfe8ff'; g.fillRect(mx + game.L * s, 8, (game.R - game.L) * s, 10);
-    if (!me.dead) circle(mx + me.x * s, 13, 5, COLORS[myId], 2);
-    ['✊', '✌️', '✋'].forEach((h, k) => text(h + ' ' + (rings[k].map(r => RINGS[r][0].slice(0, 2)).join(' ') || '-'), vw / 2, 34 + k * 17, 12));
+    g.fillStyle = 'rgba(255,60,80,.8)'; g.fillRect(mx, 8, mw, mw * HH / WW);
+    g.fillStyle = '#bfe8ff'; g.fillRect(mx + game.L * s, 8, (game.R - game.L) * s, mw * HH / WW);
+    if (!me.dead) circle(mx + me.x * s, 8 + me.y * s, 4, COLORS[myId], 2);
+    ['✊', '✌️', '✋'].forEach((h, k) => text(h + ' ' + (rings[k].map(r => RINGS[r][0].slice(0, 2)).join(' ') || '-'), vw / 2, mw * HH / WW + 20 + k * 17, 12));
   }
 
   // スティックとジャンプボタン(画面基準)
