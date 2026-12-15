@@ -60,13 +60,14 @@ function think(G, w, t, dt) {
   const near = list => list.sort((a, b) => dist(a) - dist(b))[0];
   const foe = near([...G.set].filter(o => o !== w && !o.p.dead).map(o => o.p));
   const close = foe && dist(foe) < 350;
-  const heal = near(G.items.filter(it => it.r < 0));
+  const heal = near(G.items.filter(it => it.r < 0 && it.x > G.L && it.x < G.R));
   const space = [0, 1, 2].filter(k => p.rings[k].length < 3); // 指輪の空きがある手
   const ring = space.length ? near(G.items.filter(it => it.r >= 0 && !w.skip?.has(it.id))) : undefined;
   // 体力が減ったら逃げる(少し回復するまで)
   if (p.hp < HP * 0.35) w.flee = true; else if (p.hp > HP * 0.55) w.flee = false;
-  const escape = w.flee && close;
-  const goal = w.flee ? heal || ring || (G.br ? undefined : foe) : ring && (!foe || dist(foe) > 280) ? ring : foe;
+  const flee = w.flee && heal; // 回復がなければ逃げずに戦う
+  const escape = flee && close;
+  const goal = flee ? heal : ring && (!foe || dist(foe) > 280) ? ring : foe;
   if (goal?.r >= 0 && goal.id !== undefined) {
     if (w.goalId !== goal.id) { w.goalId = goal.id; w.since = t; }
     else if (t - w.since > 6) (w.skip ||= new Set()).add(goal.id);
