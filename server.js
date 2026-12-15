@@ -62,11 +62,15 @@ function think(G, w, t, dt) {
   const close = foe && dist(foe) < 350;
   const heal = near(G.items.filter(it => it.r < 0));
   const space = [0, 1, 2].filter(k => p.rings[k].length < 3); // 指輪の空きがある手
-  const ring = space.length ? near(G.items.filter(it => it.r >= 0)) : undefined;
+  const ring = space.length ? near(G.items.filter(it => it.r >= 0 && !w.skip?.has(it.id))) : undefined;
   // 体力が減ったら逃げる(少し回復するまで)
   if (p.hp < HP * 0.35) w.flee = true; else if (p.hp > HP * 0.55) w.flee = false;
   const escape = w.flee && close;
   const goal = w.flee ? heal || ring || (G.br ? undefined : foe) : ring && (!foe || dist(foe) > 280) ? ring : foe;
+  if (goal?.r >= 0 && goal.id !== undefined) {
+    if (w.goalId !== goal.id) { w.goalId = goal.id; w.since = t; }
+    else if (t - w.since > 6) (w.skip ||= new Set()).add(goal.id);
+  }
   let vx = 0;
   if (w.ground) w.airDodged = false;
   if (p.stun <= t) {
@@ -86,6 +90,11 @@ function think(G, w, t, dt) {
       if (p.x < G.L + 80) vx = 260; if (p.x > G.R - 80) vx = -260;
       if (w.ground && dy < -70 && Math.random() < 0.12) w.vy = -700;
       if (w.ground && dy > 80 && Math.random() < 0.1) w.drop = t + 0.25; // 下の足場へ降りる
+      // ジャンプで届かない高さは、頂点で上向きの空中回避
+      if (!w.ground && !w.airDodged && dy < -30 && w.vy > -150 && Math.abs(dx) < 220 && t - p.dStart > 0.7) {
+        w.airDodged = true; p.dStart = t; p.atk = null;
+        w.dodge = { until: t + 0.28, vx: Math.max(-300, Math.min(300, dx * 3)), vy: -550 };
+      }
       if (isItem && goal.r >= 0 && d < 60 && t > w.wait) { w.wait = t + 0.4; startAtk(p, space[Math.random() * space.length | 0], p.a, t); }
       else if (goal === foe && d < 170 && t > w.wait && !p.guard) {
         w.wait = t + 0.2 + Math.random() * 0.25;
