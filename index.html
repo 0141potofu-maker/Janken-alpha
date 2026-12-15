@@ -154,7 +154,39 @@ $('ready').onclick = () => { ready = true; sendRings(); renderPick(); };
 let ws = null, myId = 0;
 const players = new Map(); // 他のプレイヤー
 const me = {x:480, y:300, vy:0, a:0, ground:false, hp:130, gg:100, cd:[0,0,0], atk:null, lag:0, dodge:0, dodgeCd:0, kx:0, ky:0};
-let fx = [];
+let fx = [], bursts = [], banner = null;
+// ジャストの衝撃波(マップ上)
+function burst(b) {
+  const k = b.t / 0.7, out = 1 - Math.pow(1 - k, 3);
+  g.save(); g.translate(b.x, b.y); g.globalAlpha = 1 - k; g.lineCap = 'round';
+  for (const [r, w, c] of [[170, 10, '#fff'], [125, 7, '#4ef2ff'], [80, 5, '#ffe14d']]) {
+    g.beginPath(); g.arc(0, 0, 15 + r * out, 0, Math.PI * 2); g.lineWidth = w * (1 - k) + 1; g.strokeStyle = c; g.stroke();
+  }
+  for (let i = 0; i < 18; i++) {
+    const a = i * Math.PI / 9, len = i % 2 ? 190 : 120;
+    g.beginPath(); g.moveTo(Math.cos(a) * len * out * 0.5, Math.sin(a) * len * out * 0.5); g.lineTo(Math.cos(a) * len * out, Math.sin(a) * len * out);
+    g.lineWidth = i % 2 ? 6 : 3; g.strokeStyle = i % 3 ? '#fff' : '#ffe14d'; g.stroke();
+  }
+  if (k < 0.5) text('✦', 0, 0, 40 + 120 * out, '#fff');
+  g.restore();
+}
+// 自分が決めたときの画面演出
+function drawBanner() {
+  const e = 1.1 - banner.t, inK = Math.min(1, e / 0.12), fade = Math.min(1, banner.t / 0.3);
+  g.save();
+  g.globalAlpha = 0.45 * fade; g.fillStyle = '#0a0f2c'; g.fillRect(0, 0, vw, vh);
+  g.globalAlpha = Math.max(0, 1 - e / 0.15); g.fillStyle = '#fff'; g.fillRect(0, 0, vw, vh);
+  g.globalAlpha = fade; g.translate(vw / 2, vh * 0.38); g.rotate(-0.09);
+  g.fillStyle = '#12183f'; g.fillRect(-vw, -46, vw * 2, 92);
+  g.fillStyle = '#4ef2ff'; g.fillRect(-vw, -52, vw * 2 * inK, 6);
+  g.fillStyle = '#ffe14d'; g.fillRect(vw - vw * 2 * inK, 46, vw * 2 * inK, 6);
+  for (let i = 0; i < 12; i++) { g.fillStyle = 'rgba(255,255,255,.35)'; g.fillRect(((i * 137 + e * 1800) % (vw * 1.4)) - vw * 0.7, -40 + (i * 29) % 80, 60, 3); }
+  const zoom = 1 + (1 - inK) * 1.8;
+  g.scale(zoom, zoom);
+  text('JUST!!', 0, -10, 52, '#ffe14d');
+  text(banner.s, 0, 27, 20, '#4ef2ff');
+  g.restore();
+}
 const url = new URL(location.href);
 let room = (url.searchParams.get('room') || '').toUpperCase();
 
@@ -169,16 +201,20 @@ function connect() {
     if (m.t === 'fx') {
       if (m.s[0] === '-') beep(160, 0.12, 'square');
       else if (/打ち消し|あいこ|相殺/.test(m.s)) beep(900, 0.1, 'triangle');
-      else if (/ジャスト|プラス/.test(m.s)) beep(1300, 0.3, 'sine');
+      else if (m.s.startsWith('ジャスト')) [880, 1320, 1760, 2640].forEach((f, i) => setTimeout(() => beep(f, 0.35, 'triangle', 0.14), i * 45));
+      else if (/プラス/.test(m.s)) beep(1300, 0.3, 'sine');
     }
     if (m.t === 'full3') bar([...rings[m.k].map((r, i) => [RINGS[r][0] + 'と交換', () => send({t:'swap', i})]), ['やめる', () => send({t:'swap'})]], `${HAND[m.k]}に ${RINGS[m.r][0]}`);
     if (m.t === 'fx' && br && (m.s === '⚡' || m.s === '💥')) { const d = Math.abs(m.x - camX - W / 2); if (d > W / 2 && d < W * 1.3) faint(); }
     if (m.t === 'round') { Object.assign(me, {x:m.x, y:m.y, vy:0, kx:0, cd:[0,0,0], atk:null, dodge:0, lag:0, guard:false}); guardId = null; held.clear(); ready = false; renderPick(); }
     if (m.t === 'full') { full = true; $('start').style.display = 'flex'; $('msg').textContent = 'この部屋は満員だよ'; $('go').style.display = 'none'; }
         if (m.t === 'cancel') me.atk = null;
-    if (m.t === 'just') { me.just = 0.6; me.lag = 0; me.dodge = 0; me.dodgeCd = 0; me.atk = null; }
+    if (m.t === 'just') { banner = {t:1.1, s: me.guard ? 'ジャスト防御' : 'ジャスト回避'}; navigator.vibrate?.([40, 30, 90]); me.just = 0.6; me.lag = 0; me.dodge = 0; me.dodgeCd = 0; me.atk = null; }
     if (m.t === 'hit') { me.kx = m.vx; me.vy = m.vy; me.atk = null; me.dodge = 0; stopGuard(); }
-    if (m.t === 'fx') fx.push({x:m.x, y:m.y, s:m.s, life:0.8});
+    if (m.t === 'fx') {
+      if (m.s.startsWith('ジャスト')) bursts.push({x:m.x, y:m.y + 40, t:0});
+      else fx.push({x:m.x, y:m.y, s:m.s, life:0.8});
+    }
     if (m.t === 'w') {
       if (m.phase !== phase) $('bar').style.display = 'none';
       phase = m.phase; game = m;
@@ -346,8 +382,10 @@ function draw() {
   for (const q of game.shots) text(HAND[q.k], q.x, q.y, q.r * 1.8);
   players.forEach((p, id) => fighter(p, id));
   fighter(me, myId, true);
+  for (const b of bursts) burst(b);
   for (const f of fx) text(f.s, f.x, f.y - (0.8 - f.life) * 40, 22, '#ffd23f');
   g.restore();
+  if (banner) drawBanner();
   if (br) {
     const mw = Math.min(320, vw * 0.4), mx = (vw - mw) / 2, s = mw / WW;
     g.fillStyle = 'rgba(255,60,80,.8)'; g.fillRect(mx, 8, mw, mw * HH / WW);
@@ -397,6 +435,8 @@ function loop(now) {
   const k = Math.min(1, dt * 20);
   players.forEach(p => { p.x += (p.tx - p.x) * k; p.y += (p.ty - p.y) * k; if (p.atk) p.atk.e += dt; });
   shake -= dt;
+  bursts = bursts.filter(b => (b.t += dt) < 0.7);
+  if (banner && (banner.t -= dt) <= 0) banner = null;
   fx = fx.filter(f => (f.life -= dt) > 0);
   draw();
   requestAnimationFrame(loop);
