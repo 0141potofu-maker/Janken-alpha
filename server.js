@@ -48,6 +48,7 @@ function addBot(G, id) {
   const w = { id, alive: true, p: { x: G.br ? 300 + id * 1480 : START[id][0], y: G.br ? BRGROUND - 24 : 416, a: 0, cd: [0, 0, 0], rings: [[], [], []], ...fresh() }, vy: 0, kx: 0, wait: 0 };
   w.bot = m => {
     if (m.t === 'hit') { w.kx = m.vx; w.vy = m.vy; }
+    if (m.t === 'full3') { drop(G, m.r, w.p.x + 90, w.p.y); w.p.pend = null; }
     if (m.t === 'round' && !G.br) { w.p.rings = [0, 1, 2].map(() => [Math.random() * 10 | 0, Math.random() * 10 | 0]); w.p.ready = true; }
   };
   G.set.add(w);
@@ -55,41 +56,63 @@ function addBot(G, id) {
 function think(G, w, t, dt) {
   const p = w.p;
   if (p.dead) return;
-  const foe = [...G.set].filter(o => o !== w && !o.p.dead).map(o => o.p).sort((a, b) => Math.abs(a.x - p.x) - Math.abs(b.x - p.x))[0];
-  const item = G.items.find(it => Math.abs(it.x - p.x) < 600 && Math.abs(it.y - p.y) < 140);
-  const goal = item && (!foe || Math.abs(foe.x - p.x) > 200) ? item : foe;
-  const floor = w.vy === 0;
+  const dist = o => Math.abs(o.x - p.x) + Math.abs(o.y - p.y) * 2;
+  const near = list => list.sort((a, b) => dist(a) - dist(b))[0];
+  const foe = near([...G.set].filter(o => o !== w && !o.p.dead).map(o => o.p));
+  const close = foe && dist(foe) < 350;
+  const heal = near(G.items.filter(it => it.r < 0));
+  const space = [0, 1, 2].filter(k => p.rings[k].length < 3); // 指輪の空きがある手
+  const ring = space.length ? near(G.items.filter(it => it.r >= 0)) : undefined;
+  // 体力が減ったら逃げる(少し回復するまで)
+  if (p.hp < HP * 0.35) w.flee = true; else if (p.hp > HP * 0.55) w.flee = false;
+  const escape = w.flee && close;
+  const goal = w.flee ? heal || ring || (G.br ? undefined : foe) : ring && (!foe || dist(foe) > 280) ? ring : foe;
   let vx = 0;
-  if (goal && p.stun <= t) {
-    const dx = goal.x - p.x, dy = goal.y - p.y, dist = Math.hypot(dx, dy);
-    p.a = Math.atan2(dy, dx);
-    if (Math.abs(dx) > 55) vx = Math.sign(dx) * 260;
-    if (p.x < G.L + 80) vx = 220; if (p.x > G.R - 80) vx = -220;
-    if (floor && dy < -70 && Math.random() < 0.12) w.vy = -700;
-    if (floor && dy > 80 && Math.random() < 0.1) w.drop = t + 0.25; // 下の足場へ降りる
-    if (dist < 170 && t > w.wait && !p.guard) {
-      w.wait = t + 0.2 + Math.random() * 0.25;
-      if (goal === foe && foe.atk && Math.random() < 0.15) { p.guard = true; p.gStart = t; w.wait = t + 0.5; }
-      else {
-        // 相手の技に勝つ手を狙う。遠いときはチョキで突っ込む
-        let k = dist > 90 ? 1 : Math.random() * 3 | 0;
-        if (goal === foe && foe.atk && Math.random() < 0.7) k = (foe.atk.k + 2) % 3;
-        if (p.cd[k] > t) k = [0, 1, 2].find(i => p.cd[i] <= t) ?? k;
-        startAtk(p, k, p.a, t);
+  if (w.ground) w.airDodged = false;
+  if (p.stun <= t) {
+    if (escape) {
+      let dir = Math.sign(p.x - foe.x) || 1;
+      if (p.x < G.L + 250) dir = 1; if (p.x > G.R - 250) dir = -1; // 端では敵を飛び越えて逃げる
+      vx = dir * 300; p.a = dir > 0 ? -0.4 : Math.PI + 0.4; p.guard = false;
+      if (w.ground && Math.random() < 0.15) w.vy = -700;
+      // 空中回避
+      if (!w.ground && !w.airDodged && dist(foe) < 250 && t - p.dStart > 0.7 && Math.random() < 0.15) {
+        w.airDodged = true; p.dStart = t; p.atk = null; w.dodge = { until: t + 0.28, vx: dir * 550, vy: -250 };
+      } else if (p.cd[1] <= t && !p.atk && Math.random() < 0.15) startAtk(p, 1, p.a, t); // チョキの突進で離れる
+    } else if (goal) {
+      const dx = goal.x - p.x, dy = goal.y - p.y, d = Math.hypot(dx, dy), isItem = goal.id !== undefined && goal.r !== undefined;
+      p.a = Math.atan2(dy, dx);
+      if (Math.abs(dx) > (isItem ? 30 : 55)) vx = Math.sign(dx) * 260;
+      if (p.x < G.L + 80) vx = 260; if (p.x > G.R - 80) vx = -260;
+      if (w.ground && dy < -70 && Math.random() < 0.12) w.vy = -700;
+      if (w.ground && dy > 80 && Math.random() < 0.1) w.drop = t + 0.25; // 下の足場へ降りる
+      if (isItem && goal.r >= 0 && d < 60 && t > w.wait) { w.wait = t + 0.4; startAtk(p, space[Math.random() * space.length | 0], p.a, t); }
+      else if (goal === foe && d < 170 && t > w.wait && !p.guard) {
+        w.wait = t + 0.2 + Math.random() * 0.25;
+        if (foe.atk && Math.random() < 0.15) { p.guard = true; p.gStart = t; w.wait = t + 0.5; }
+        else {
+          // 相手の技に勝つ手を狙う。遠いときはチョキで突っ込む
+          let k = d > 90 ? 1 : Math.random() * 3 | 0;
+          if (foe.atk && Math.random() < 0.7) k = (foe.atk.k + 2) % 3;
+          if (p.cd[k] > t) k = [0, 1, 2].find(i => p.cd[i] <= t) ?? k;
+          startAtk(p, k, p.a, t);
+        }
       }
     }
     if (t > w.wait) p.guard = false;
     if (t >= p.pa && G.phase === 'fight') { p.paEnd = t + 10; p.pa = t + 55; fx(G, p.x, p.y - 60, 'プラスアルファ!'); }
   }
-  if (p.atk?.k === 1 && phaseOf(p, t)) vx = Math.cos(p.atk.a) * 700;
+  if (p.atk?.k === 1 && phaseOf(p, t)) { vx = Math.cos(p.atk.a) * 700; w.vy = Math.min(w.vy, Math.sin(p.atk.a) * 500); }
   if (p.guard) vx = 0;
   const before = p.y + 24;
   w.vy = Math.min(w.vy + 1800 * dt, 900);
+  if (w.dodge && t < w.dodge.until) { vx = w.dodge.vx; w.vy = w.dodge.vy; }
   p.x = Math.max(24, Math.min(G.W - 24, p.x + (vx * (p.slow > t ? 0.6 : 1) + w.kx) * dt));
   w.kx *= Math.pow(0.02, dt);
   p.y += w.vy * dt;
+  w.ground = false;
   for (const [x, y, width] of [[0, G.br ? BRGROUND : 440, G.W], ...(w.drop > t ? [] : G.br ? BRLEDGES : LEDGES)])
-    if (w.vy >= 0 && before <= y + 1 && p.y + 24 >= y && p.x > x - 10 && p.x < x + width + 10) { p.y = y - 24; w.vy = 0; }
+    if (w.vy >= 0 && before <= y + 1 && p.y + 24 >= y && p.x > x - 10 && p.x < x + width + 10) { p.y = y - 24; w.vy = 0; w.ground = true; }
 }
 const clean = v => [0, 1, 2].map(k => (Array.isArray(v?.[k]) ? v[k] : []).filter(r => Number.isInteger(r) && r >= 0 && r < 10).slice(0, 3));
 const START = [[250, 416], [710, 416]];
